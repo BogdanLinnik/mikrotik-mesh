@@ -11,7 +11,11 @@ Wi-Fi мережа за замовчуванням одна: обидва діа
 Діапазон адрес, які видає DHCP на RB4011, задається параметром --lease-range (за замовчуванням 20-254,
 тобто 192.168.89.20-192.168.89.254).
 
-Використання: python3 generate.py [--show-separate [true|false]] [--lease-range ПОЧАТОК-КІНЕЦЬ] [--env .env] [--out generated]
+З параметром --ipv6 RB4011 отримує префікс IPv6 від провайдера (DHCPv6-PD) і роздає його клієнтам через SLAAC,
+разом із файрволом IPv6. З параметром --clone-mac ether1 (WAN) отримує MAC-адресу WAN_MAC із .env.
+
+Використання: python3 generate.py [--show-separate [true|false]] [--lease-range ПОЧАТОК-КІНЕЦЬ]
+                                  [--ipv6 [true|false]] [--clone-mac [true|false]] [--env .env] [--out generated]
 Залежностей немає, потрібен лише Python 3.
 """
 import argparse
@@ -26,6 +30,7 @@ LAN_PREFIX = "192.168.89."  # підмережа LAN, роутер має адр
 DEFAULT_LEASE_RANGE = "20-254"
 DEFAULT_MIN_SIGNAL = "-80"
 PLACEHOLDER_PASSWORDS = {"change-me", "change-me-too"}
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
 PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
 
@@ -118,7 +123,7 @@ def parse_lease_range(value):
     return start, end
 
 
-def validate(env, show_separate, lease_range):
+def validate(env, show_separate, lease_range, ipv6=False, clone_mac=False):
     """Перевіряє значення з .env і повертає налаштування для підстановки в шаблони."""
     errors = []
 
@@ -150,6 +155,17 @@ def validate(env, show_separate, lease_range):
 
     min_signal_rule = parse_min_signal(min_signal, errors)
 
+    wan_mac = env.get("WAN_MAC", "").strip()
+    if clone_mac:
+        if not wan_mac:
+            errors.append("з --clone-mac потрібно задати WAN_MAC у .env")
+        elif not MAC_RE.fullmatch(wan_mac):
+            errors.append("WAN_MAC має вигляд AA:BB:CC:DD:EE:FF, зараз: %r" % wan_mac)
+        elif int(wan_mac[:2], 16) & 1:
+            errors.append("WAN_MAC не може бути груповою (multicast) адресою: перший байт має бути парним, зараз: %s" % wan_mac)
+        elif wan_mac.replace(":", "").strip("0") == "":
+            errors.append("WAN_MAC не може складатися з нулів")
+
     ac3_count = parse_count(env, "AC3_COUNT", errors)
     ax3_count = parse_count(env, "AX3_COUNT", errors)
 
@@ -170,6 +186,8 @@ def validate(env, show_separate, lease_range):
                       else "одна мережа, клієнт сам обирає діапазон"),
         "AC3_COUNT": ac3_count,
         "AX3_COUNT": ax3_count,
+        "IPV6": ipv6,
+        "WAN_MAC": wan_mac.upper() if clone_mac else "",
     }
 
 
@@ -187,7 +205,12 @@ def devices(config):
     """Повертає список (ім'я файлу, шаблон, параметри). Імена пристроїв унікальні в межах мережі."""
     common = {key: config[key] for key in (
         "ADMIN_PASSWORD", "WIFI_PASSWORD", "SSID_2G", "SSID_5G", "COUNTRY", "POOL_RANGE", "WIFI_MODE", "MIN_SIGNAL_RULE")}
-    result = [("rb4011", "rb4011.rsc.tpl", dict(common, IDENTITY="rb4011"))]
+    rb_values = dict(common, IDENTITY="rb4011")
+    # Необов'язкові блоки RB4011 лежать окремими шаблонами; без параметра на їхньому місці лишається порожній рядок
+    rb_values["IPV6_CONFIG"] = render("rb4011-ipv6.rsc.tpl", {}).rstrip("\n") if config["IPV6"] else "# IPv6 вимкнено (без --ipv6)"
+    rb_values["CLONE_MAC_CONFIG"] = (render("rb4011-clone-mac.rsc.tpl", {"WAN_MAC": config["WAN_MAC"]}).rstrip("\n")
+                                     if config["WAN_MAC"] else "# MAC-адреса WAN не змінюється (без --clone-mac)")
+    result = [("rb4011", "rb4011.rsc.tpl", rb_values)]
     for index in range(1, config["AC3_COUNT"] + 1):
         identity = "ac3-%d" % index
         result.append((identity, "cap.rsc.tpl", dict(common, IDENTITY=identity, MODEL="hAP ac3", WIFI_PACKAGE="wifi-qcom-ac")))
@@ -207,12 +230,17 @@ def main():
                         help="діапазон адрес для DHCP: останні октети, від 2 до 254 (за замовчуванням %s, тобто %s%s-%s%s)"
                              % (DEFAULT_LEASE_RANGE, LAN_PREFIX, DEFAULT_LEASE_RANGE.split("-")[0],
                                 LAN_PREFIX, DEFAULT_LEASE_RANGE.split("-")[1]))
+    parser.add_argument("--ipv6", nargs="?", const=True, default=False, type=parse_bool, metavar="true|false",
+                        help="дати клієнтам публічні адреси IPv6: RB4011 запитує префікс у провайдера (DHCPv6-PD) і роздає "
+                             "його через SLAAC, додається файрвол IPv6")
+    parser.add_argument("--clone-mac", nargs="?", const=True, default=False, type=parse_bool, metavar="true|false",
+                        help="задати WAN-порту (ether1) RB4011 MAC-адресу з WAN_MAC у .env")
     parser.add_argument("--env", default=str(ROOT / ".env"), help="шлях до файлу .env (за замовчуванням .env біля скрипта)")
     parser.add_argument("--out", default=str(ROOT / "generated"), help="каталог для результату (за замовчуванням generated/)")
     args = parser.parse_args()
 
     try:
-        config = validate(load_env(Path(args.env)), args.show_separate, args.lease_range)
+        config = validate(load_env(Path(args.env)), args.show_separate, args.lease_range, args.ipv6, args.clone_mac)
         rendered = [(name, render(template, values)) for name, template, values in devices(config)]
     except ConfigError as error:
         print("Помилка:\n%s" % error, file=sys.stderr)
@@ -230,6 +258,8 @@ def main():
         print("Створено %s" % path)
     print("Wi-Fi: %s" % config["WIFI_MODE"])
     print("DHCP: %s (%d адрес)" % (config["POOL_RANGE"], config["LEASE_COUNT"]))
+    print("IPv6: %s" % ("увімкнено (DHCPv6-PD + SLAAC)" if config["IPV6"] else "вимкнено"))
+    print("MAC WAN: %s" % (config["WAN_MAC"] or "не змінюється"))
     return 0
 
 

@@ -34,6 +34,8 @@ add bridge=bridge interface=sfp-sfpplus1
 /interface list member add list=LAN interface=bridge
 /interface list member add list=WAN interface=ether1
 
+{{CLONE_MAC_CONFIG}}
+
 # IP, DHCP, DNS
 /ip address add address=192.168.89.1/24 interface=bridge
 # Адреси LAN поза цим пулом (крім .1, його займає роутер) можна віддавати пристроям зі статичними адресами
@@ -57,6 +59,8 @@ add chain=forward action=fasttrack-connection connection-state=established,relat
 add chain=forward action=accept connection-state=established,related,untracked
 add chain=forward action=drop connection-state=invalid
 add chain=forward action=drop connection-state=new connection-nat-state=!dstnat in-interface-list=WAN
+
+{{IPV6_CONFIG}}
 
 # Захист (hardening)
 /ip service disable telnet,ftp,www,api,api-ssl
