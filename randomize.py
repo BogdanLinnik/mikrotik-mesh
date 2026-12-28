@@ -26,6 +26,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import compat
+
 ROOT = Path(__file__).resolve().parent
 LINE_RE = re.compile(r"^(?P<prefix>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P<eq>\s*=\s*)(?P<value>.*?)(?P<tail>\s*)$")
 SSID_SUFFIX_LEN = 4
@@ -122,9 +124,10 @@ def update_env(text, new_password, new_suffix, new_admin_password=None):
 def write_atomically(path, text):
     """Записує файл через тимчасовий, щоб обрив посередині не залишив пошкоджений .env."""
     mode = path.stat().st_mode & 0o777
+    newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"  # переноси рядків лишаються як були
     fd, temp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
             handle.write(text)
         os.chmod(temp_name, mode)
         os.replace(temp_name, str(path))
@@ -135,6 +138,7 @@ def write_atomically(path, text):
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser(description="Генерує випадковий пароль Wi-Fi і суфікс SSID та записує їх у .env")
     parser.add_argument("--admin-password", action="store_true",
                         help="також згенерувати новий випадковий ADMIN_PASSWORD")
@@ -152,7 +156,7 @@ def main():
         password = random_password(args.password_length)
         suffix = random_hex(SSID_SUFFIX_LEN)
         admin_password = random_password(args.password_length) if args.admin_password else None
-        text, old_ssid, new_ssid = update_env(path.read_text(encoding="utf-8"), password, suffix, admin_password)
+        text, old_ssid, new_ssid = update_env(path.read_text(encoding="utf-8-sig"), password, suffix, admin_password)
     except ConfigError as error:
         print("Помилка: %s" % error, file=sys.stderr)
         return 1
@@ -166,7 +170,7 @@ def main():
     if args.dry_run:
         print("(пробний запуск, %s не змінено)" % path)
     else:
-        print("Записано в %s. Тепер запустіть: python3 generate.py" % path)
+        print("Записано в %s. Тепер запустіть: %s generate.py" % (path, compat.PYTHON))
     return 0
 
 

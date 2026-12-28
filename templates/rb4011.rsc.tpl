@@ -34,6 +34,13 @@ add bridge=bridge interface=sfp-sfpplus1
 /interface list member add list=LAN interface=bridge
 /interface list member add list=WAN interface=ether1
 
+# Захист (hardening). Стоїть на початку: якщо скрипт зупиниться далі, пароль admin уже заданий
+/ip service disable telnet,ftp,www,api,api-ssl
+/ip neighbor discovery-settings set discover-interface-list=LAN
+/tool mac-server set allowed-interface-list=LAN
+/tool mac-server mac-winbox set allowed-interface-list=LAN
+/user set admin password="{{ADMIN_PASSWORD}}"
+
 {{CLONE_MAC_CONFIG}}
 
 # IP, DHCP, DNS
@@ -43,7 +50,6 @@ add bridge=bridge interface=sfp-sfpplus1
 /ip dhcp-server add name=dhcp-lan interface=bridge address-pool=pool-lan lease-time=1h
 /ip dhcp-server network add address=192.168.89.0/24 gateway=192.168.89.1 dns-server=192.168.89.1
 /ip dns set allow-remote-requests=yes servers=1.1.1.1,8.8.8.8
-/ip dhcp-client add interface=ether1 use-peer-dns=no add-default-route=yes
 
 # NAT
 /ip firewall nat add chain=srcnat out-interface-list=WAN action=masquerade
@@ -60,14 +66,8 @@ add chain=forward action=accept connection-state=established,related,untracked
 add chain=forward action=drop connection-state=invalid
 add chain=forward action=drop connection-state=new connection-nat-state=!dstnat in-interface-list=WAN
 
-{{IPV6_CONFIG}}
-
-# Захист (hardening)
-/ip service disable telnet,ftp,www,api,api-ssl
-/ip neighbor discovery-settings set discover-interface-list=LAN
-/tool mac-server set allowed-interface-list=LAN
-/tool mac-server mac-winbox set allowed-interface-list=LAN
-/user set admin password="{{ADMIN_PASSWORD}}"
+# WAN вмикається лише тепер, коли NAT і файрвол уже на місці
+/ip dhcp-client add interface=ether1 use-peer-dns=no add-default-route=yes
 
 # Wi-Fi (CAPsMAN)
 # Коротка пауза, щоб пакет wifi повністю завантажився при запуску через run-after-reset
@@ -98,6 +98,9 @@ add action=create-dynamic-enabled supported-bands=5ghz-ac master-configuration=c
 # Власне радіо RB4011 (wifi1, лише 5 ГГц) теж роздає цю мережу, тож RB4011 є частиною мережі.
 # Воно налаштовується напряму тією самою конфігурацією, що й радіо точок доступу, без CAPsMAN:
 # режим capsman-or-local не підключав радіо до локального CAPsMAN, і воно лишалося без SSID.
-# Цей рядок стоїть у кінці файлу навмисно: якщо він не виконається, решта конфігурації вже застосована.
+# Цей рядок стоїть після решти Wi-Fi навмисно: якщо він не виконається, основна конфігурація вже застосована.
 # До моста радіо додається саме (datapath dp-lan має bridge=bridge).
 /interface wifi set wifi1 configuration=cfg-5g configuration.manager=local disabled=no
+
+# IPv6 стоїть останнім: якщо якась команда тут не виконається, решта мережі вже працює
+{{IPV6_CONFIG}}
