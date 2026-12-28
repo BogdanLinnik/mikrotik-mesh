@@ -99,6 +99,27 @@ def parse_min_signal(value, errors):
     return "add action=reject signal-range=-120..%d comment=min-signal" % level
 
 
+def standalone_signal_rules(value):
+    """Правила access-list самостійної точки: на відміну від одного reject, правило accept з signal-range
+    відключає і вже підключеного клієнта, коли його сигнал виходить за поріг (документація MikroTik, Access list)."""
+    if value.lower() in ("off", "none", "no", "false"):
+        return "# Мінімальний рівень сигналу вимкнено (MIN_SIGNAL=off), правила не створюються"
+    return ("/interface wifi access-list\n"
+            "add action=accept signal-range=%d..0 allow-signal-out-of-range=10s comment=min-signal\n"
+            "add action=reject comment=min-signal-reject" % int(value))
+
+
+def standalone_devices(config):
+    """Самостійні точки доступу hAP ac3, кількість AC3_COUNT."""
+    result = []
+    for index in range(1, config["AC3_COUNT"] + 1):
+        values = {key: config[key] for key in ("ADMIN_PASSWORD", "WIFI_PASSWORD", "COUNTRY")}
+        values.update(IDENTITY="ac3-%d" % index, SSID=config["SSID_2G"],
+                      SIGNAL_RULES=standalone_signal_rules(config["MIN_SIGNAL"]))
+        result.append((values["IDENTITY"], "ap.rsc.tpl", values))
+    return result
+
+
 def parse_bool(value):
     """Тип параметра для argparse: true/false, yes/no, 1/0 (без урахування регістру)."""
     lowered = value.strip().lower()
@@ -182,6 +203,7 @@ def validate(env, show_separate, lease_range, ipv6=False, clone_mac=False):
         "SSID_5G": routeros_escape(ssid + "-5g" if show_separate else ssid),
         "COUNTRY": routeros_escape(country),
         "MIN_SIGNAL_RULE": min_signal_rule,
+        "MIN_SIGNAL": min_signal,
         "POOL_RANGE": "%s%d-%s%d" % (LAN_PREFIX, lease_range[0], LAN_PREFIX, lease_range[1]),
         "LEASE_COUNT": lease_range[1] - lease_range[0] + 1,
         "WIFI_MODE": ("окремі мережі: 2.4 ГГц і 5 ГГц (-5g)" if show_separate
@@ -238,13 +260,21 @@ def main():
                              "його через SLAAC, додається файрвол IPv6")
     parser.add_argument("--clone-mac", nargs="?", const=True, default=False, type=parse_bool, metavar="true|false",
                         help="задати WAN-порту (ether1) RB4011 MAC-адресу з WAN_MAC у .env")
+    parser.add_argument("--standalone", action="store_true",
+                        help="самостійні точки доступу hAP ac3 (без RB4011) з однаковою мережею та порогом сигналу; "
+                             "кількість AC3_COUNT, результат у generated/ap/")
     parser.add_argument("--env", default=str(ROOT / ".env"), help="шлях до файлу .env (за замовчуванням .env біля скрипта)")
-    parser.add_argument("--out", default=str(ROOT / "generated"), help="каталог для результату (за замовчуванням generated/)")
+    parser.add_argument("--out", help="каталог для результату (за замовчуванням generated/, з --standalone generated/ap/)")
     args = parser.parse_args()
+    if args.standalone and (args.show_separate or args.ipv6 or args.clone_mac
+                            or args.lease_range != parse_lease_range(DEFAULT_LEASE_RANGE)):
+        parser.error("--standalone не поєднується з --show-separate, --lease-range, --ipv6 і --clone-mac")
+    if not args.out:
+        args.out = str(ROOT / "generated" / "ap") if args.standalone else str(ROOT / "generated")
 
     try:
         config = validate(load_env(Path(args.env)), args.show_separate, args.lease_range, args.ipv6, args.clone_mac)
-        rendered = [(name, render(template, values)) for name, template, values in devices(config)]
+        rendered = [(name, render(template, values)) for name, template, values in (standalone_devices if args.standalone else devices)(config)]
     except ConfigError as error:
         print("Помилка:\n%s" % error, file=sys.stderr)
         return 1
@@ -259,6 +289,9 @@ def main():
         path.write_bytes(text.encode("utf-8"))  # LF на всіх ОС
         path.chmod(0o600)  # у файлах паролі
         print("Створено %s" % path)
+    if args.standalone:
+        print("Самостійні точки доступу, MIN_SIGNAL: %s" % config["MIN_SIGNAL"])
+        return 0
     print("Wi-Fi: %s" % config["WIFI_MODE"])
     print("DHCP: %s (%d адрес)" % (config["POOL_RANGE"], config["LEASE_COUNT"]))
     print("IPv6: %s" % ("увімкнено (DHCPv6-PD + SLAAC)" if config["IPV6"] else "вимкнено"))

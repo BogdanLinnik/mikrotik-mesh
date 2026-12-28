@@ -68,6 +68,24 @@ class Generate(unittest.TestCase):
         self.assertEqual(lines[position(lines, "add bridge=bridge interface=wifi1") - 1], "/interface bridge port")
 
 
+class Standalone(unittest.TestCase):
+    build = Generate.build
+
+    def test_access_points(self):
+        files = self.build(ENV.encode(), "--standalone")
+        self.assertEqual(sorted(files), ["ac3-1", "ac3-2"])
+        lines = commands(files["ac3-1"].decode("utf-8"))
+        accept = position(lines, "add action=accept signal-range=-80..0")
+        self.assertEqual(lines[accept + 1], "add action=reject comment=min-signal-reject")
+        self.assertLess(position(lines, "/user set admin password="), position(lines, "/ip dhcp-client add"))
+        self.assertLess(accept, position(lines, "/interface wifi set [find]"))
+        self.assertFalse(any("capsman" in line or "/ip firewall" in line for line in lines))
+
+    def test_signal_rule_off(self):
+        files = self.build(ENV.encode() + b"MIN_SIGNAL=off\n", "--standalone")
+        self.assertNotIn("access-list", "\n".join(commands(files["ac3-1"].decode("utf-8"))))
+
+
 class Randomize(unittest.TestCase):
     def test_keeps_line_endings(self):
         for newline in (b"\n", b"\r\n"):
