@@ -28,6 +28,8 @@ import re
 import subprocess
 import sys
 
+import compat
+
 KV_RE = re.compile(r'([\w.-]+)=("(?:[^"\\]|\\.)*"|\S*)')
 RECORD_START_RE = re.compile(r"^\s{0,3}\d+\s")
 SECTION_RE = re.compile(r"^###(\w+)$")
@@ -55,7 +57,8 @@ def run_router(host, user, duration):
     ssh = ["ssh", "-o", "ConnectTimeout=10", "%s@%s" % (user, host), command]
     try:
         # stdin і stderr лишаються підключеними до термінала, щоб ssh міг запитати пароль
-        completed = subprocess.run(ssh, stdout=subprocess.PIPE, universal_newlines=True, timeout=duration + 60)
+        completed = subprocess.run(ssh, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                   timeout=duration + 60)
     except FileNotFoundError:
         raise SystemExit("Не знайдено команду ssh. Встановіть клієнт OpenSSH.")
     except subprocess.TimeoutExpired:
@@ -329,6 +332,7 @@ def print_report(aps, duration, host, show_zeros, client_mac=None):
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser(description="Які пристрої до якої точки підключені і яке навантаження вони створюють")
     parser.add_argument("--host", default="192.168.89.1", help="адреса RB4011 (за замовчуванням 192.168.89.1)")
     parser.add_argument("--user", default="admin", help="користувач SSH (за замовчуванням admin)")
@@ -350,7 +354,7 @@ def main():
         parser.error("--source працює лише разом з --max-only")
 
     if args.input:
-        with open(args.input, encoding="utf-8", errors="replace") as handle:
+        with open(args.input, encoding="utf-8-sig", errors="replace") as handle:
             text = handle.read()
     else:
         print("Вимірюю трафік %d с на %s..." % (args.duration, args.host), file=sys.stderr)

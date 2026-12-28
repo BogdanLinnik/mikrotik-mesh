@@ -1,0 +1,3 @@
+# Однакові переноси рядків (LF) на macOS і Windows
+* text=auto eol=lf
+*.docx binary

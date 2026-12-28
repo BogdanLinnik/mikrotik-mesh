@@ -21,13 +21,6 @@ add bridge=bridge interface=ether2
 add bridge=bridge interface=ether3
 add bridge=bridge interface=ether4
 add bridge=bridge interface=ether5
-# Радіо під керуванням CAPsMAN не додаються в міст автоматично (datapath.bridge на цьому CAP не застосовується),
-# тому додаємо їх тут. Без цього Wi-Fi клієнти не отримують DHCP-адресу.
-add bridge=bridge interface=wifi1
-add bridge=bridge interface=wifi2
-
-# Адреса керування з DHCP на RB4011
-/ip dhcp-client add interface=bridge
 
 # Захист (hardening)
 /interface list add name=LAN
@@ -37,6 +30,17 @@ add bridge=bridge interface=wifi2
 /tool mac-server set allowed-interface-list=LAN
 /tool mac-server mac-winbox set allowed-interface-list=LAN
 /user set admin password="{{ADMIN_PASSWORD}}"
+
+# Адреса керування з DHCP на RB4011
+/ip dhcp-client add interface=bridge
+
+# Коротка пауза, щоб пакет wifi повністю завантажився при запуску через run-after-reset
+:delay 5s
+# Радіо під керуванням CAPsMAN не додаються в міст автоматично (datapath.bridge на цьому CAP не застосовується),
+# тому додаємо їх тут. Без цього Wi-Fi клієнти не отримують DHCP-адресу.
+/interface bridge port
+add bridge=bridge interface=wifi1
+add bridge=bridge interface=wifi2
 
 # Підключення до CAPsMAN: радіо мають бути увімкнені й передані контролеру,
 # інакше вони лишаються вимкненими і контролер про них не знає

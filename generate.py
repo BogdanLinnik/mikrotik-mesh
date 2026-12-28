@@ -23,6 +23,8 @@ import re
 import sys
 from pathlib import Path
 
+import compat
+
 ROOT = Path(__file__).resolve().parent
 TEMPLATES = ROOT / "templates"
 
@@ -43,7 +45,7 @@ def load_env(path):
     if not path.is_file():
         raise ConfigError("Файл %s не знайдено. Створіть його: cp .env.example .env" % path)
     values = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -221,6 +223,7 @@ def devices(config):
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser(description="Генерує .rsc файли налаштувань зі значень у .env")
     parser.add_argument("--show-separate", nargs="?", const=True, default=False, type=parse_bool, metavar="true|false",
                         help="створити окремі мережі для 2.4 і 5 ГГц (SSID і SSID-5g). Без параметра або з false "
@@ -253,7 +256,7 @@ def main():
         old.unlink()
     for name, text in rendered:
         path = out_dir / (name + ".rsc")
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF на всіх ОС
         path.chmod(0o600)  # у файлах паролі
         print("Створено %s" % path)
     print("Wi-Fi: %s" % config["WIFI_MODE"])

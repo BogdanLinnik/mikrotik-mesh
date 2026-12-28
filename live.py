@@ -9,7 +9,10 @@ TX: від точки до пристрою (завантаження на пр�
 
 Використання:
     python3 live.py [--host 192.168.89.1] [--user admin] [--interval 5] [--top 10] [--source ax3-1] [--client-mac AA:BB:CC:DD:EE:FF]
-Вихід: Ctrl+C. Пароль SSH запитує сам ssh один раз, далі з'єднання використовується повторно.
+Вихід: Ctrl+C.
+macOS/Linux: пароль SSH запитує сам ssh один раз, далі з'єднання використовується повторно.
+Windows: OpenSSH не вміє повторно використовувати з'єднання, тому кожне оновлення це окреме з'єднання,
+і потрібен вхід за SSH-ключем (див. README.md).
 Залежностей немає, потрібен лише Python 3 і ssh.
 """
 import argparse
@@ -23,6 +26,7 @@ import sys
 import tempfile
 import time
 
+import compat
 import traffic
 
 TIMESTAMP_RE = re.compile(r"^(?:(\d+)w)?(?:(\d+)d)?(\d+):(\d+):(\d+)(?:\.(\d+))?$")
@@ -48,30 +52,53 @@ def parse_timestamp(lines):
     return None
 
 
-class Router:
-    """Одне SSH-з'єднання (ControlMaster), яке використовується для всіх запитів."""
+KEY_HELP = """Не вдалося увійти на %(target)s без пароля (ssh код %(code)d).
+У Windows живий режим потребує входу за SSH-ключем. Один раз виконайте:
+  ssh-keygen -t ed25519
+  scp $HOME\\.ssh\\id_ed25519.pub %(target)s:
+  ssh %(target)s "/user ssh-keys import public-key-file=id_ed25519.pub user=%(user)s"
+Якщо ключ захищений паролем, додайте його в ssh-agent (ssh-add). Подробиці: README.md."""
 
-    def __init__(self, host, user):
+
+class Router:
+    """Запити до RB4011 по SSH.
+
+    macOS/Linux: одне з'єднання (ControlMaster) для всіх запитів. Windows: OpenSSH цього не підтримує
+    ("getsockname failed: Not a socket"), тому кожен запит відкриває нове з'єднання і входить за ключем.
+    """
+
+    def __init__(self, host, user, multiplex=not compat.WINDOWS):
+        self.user = user
         self.target = "%s@%s" % (user, host)
-        # Шлях сокета має бути коротким (ліміт ОС ~100 байт), тому окремий короткий каталог
-        self.directory = tempfile.mkdtemp(prefix="rb")
-        self.options = ["-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
-                        "-o", "ControlPath=" + os.path.join(self.directory, "s"), "-o", "ControlPersist=60"]
+        self.multiplex = multiplex
+        self.options = ["-o", "ConnectTimeout=10"]
+        self.directory = None
+        if multiplex:
+            # Шлях сокета має бути коротким (ліміт ОС ~100 байт), тому окремий короткий каталог
+            self.directory = tempfile.mkdtemp(prefix="rb")
+            self.options += ["-o", "ControlMaster=auto", "-o", "ControlPath=" + os.path.join(self.directory, "s"),
+                             "-o", "ControlPersist=60"]
+        else:
+            self.options += ["-o", "BatchMode=yes"]  # не питати пароль на кожному оновленні
 
     def connect(self):
-        """Перший запит йде з підключеним терміналом, щоб ssh міг запитати пароль."""
+        """Перевіряє вхід. З ControlMaster тут ssh може запитати пароль, тому термінал лишається підключеним."""
         try:
             completed = subprocess.run(["ssh"] + self.options + [self.target, ":put ok"], stdout=subprocess.PIPE,
-                                       universal_newlines=True, timeout=120)
+                                       encoding="utf-8", errors="replace", timeout=120)
         except FileNotFoundError:
             raise SystemExit("Не знайдено команду ssh. Встановіть клієнт OpenSSH.")
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Роутер не відповів вчасно. Спробуйте ще раз.")
         if completed.returncode != 0:
+            if not self.multiplex:
+                raise SystemExit(KEY_HELP % {"target": self.target, "user": self.user, "code": completed.returncode})
             raise SystemExit("Не вдалося підключитися до %s (ssh код %d)." % (self.target, completed.returncode))
 
     def poll(self):
         try:
             completed = subprocess.run(["ssh"] + self.options + [self.target, COMMAND], stdout=subprocess.PIPE,
-                                       stdin=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+                                       stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", timeout=30)
         except subprocess.TimeoutExpired:
             return None
         if completed.returncode != 0 or "###end" not in completed.stdout:
@@ -79,6 +106,8 @@ class Router:
         return traffic.split_sections(completed.stdout)
 
     def close(self):
+        if not self.multiplex:
+            return
         subprocess.run(["ssh", "-O", "exit"] + self.options + [self.target], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
         shutil.rmtree(self.directory, ignore_errors=True)
@@ -100,6 +129,7 @@ def show(text, interactive):
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser(description="Живий топ Wi-Fi клієнтів за навантаженням")
     parser.add_argument("--host", default="192.168.89.1", help="адреса RB4011 (за замовчуванням 192.168.89.1)")
     parser.add_argument("--user", default="admin", help="користувач SSH (за замовчуванням admin)")
@@ -116,7 +146,7 @@ def main():
     if args.top < 1:
         parser.error("--top має бути не менше 1")
 
-    interactive = sys.stdout.isatty()
+    interactive = sys.stdout.isatty() and compat.enable_ansi()
     router = Router(args.host, args.user)
     previous = None
     previous_time = None
